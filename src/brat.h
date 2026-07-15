@@ -11,10 +11,12 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/sysinfo.h>
 #include <unistd.h>
+#include <immintrin.h>
 
 /////////////////////////////////
 // Utility Defines
@@ -67,6 +69,196 @@ typedef u32 b32;
 #else
 #define ASSERT(CONDITION) (void)(CONDITION)
 #endif
+
+/////////////////////////////////
+// Complex Numbers
+
+typedef struct cx cx;
+struct cx
+{
+    f32 x, y;
+};
+
+internal inline cx
+cadd(cx a, cx b)
+{
+    cx result = {0};
+    result.x = a.x + b.x;
+    result.y = a.y + b.y;
+    return result;
+}
+
+internal inline cx
+cmul(cx a, cx b)
+{
+    cx result = {0};
+    result.x = a.x * b.x - a.y * b.y;
+    result.y = a.x * b.y + a.y * b.x;
+    return result;
+}
+
+internal inline cx
+ccabs(cx a)
+{
+    cx result = {0};
+    result.x = fabsf(a.x);
+    result.y = fabsf(a.y);
+    return result;
+}
+
+internal inline cx
+cconj(cx a)
+{
+    cx result = {0};
+    result.x =  a.x;
+    result.y = -a.y;
+    return result;
+}
+
+internal inline f32
+cmag_squared(cx a)
+{
+    return a.x * a.x + a.y * a.y;
+}
+
+typedef struct cx16 cx16;
+struct cx16
+{
+    __m512 x, y;
+};
+
+internal inline cx16
+cadd_x16(cx16 a, cx16 b)
+{
+    cx16 result = {0};
+    result.x = _mm512_add_ps(a.x, b.x);
+    result.y = _mm512_add_ps(a.y, b.y);
+    return result;
+}
+
+internal inline cx16
+cmul_x16(cx16 a, cx16 b)
+{
+    cx16 result = {0};
+    result.x = _mm512_sub_ps(_mm512_mul_ps(a.x, b.x), _mm512_mul_ps(a.y, b.y));
+    result.y = _mm512_add_ps(_mm512_mul_ps(a.x, b.y), _mm512_mul_ps(a.y, b.x));
+    return result;
+}
+
+internal inline cx16
+cabs_x16(cx16 a)
+{
+    cx16 result = {0};
+    result.x = _mm512_abs_ps(a.x);
+    result.y = _mm512_abs_ps(a.y);
+    return result;
+}
+
+internal inline cx16
+cconj_x16(cx16 a)
+{
+    cx16 result = {0};
+    result.x =  a.x;
+    result.y = _mm512_sub_ps(_mm512_setzero_ps(), a.y);
+    return result;
+}
+
+/////////////////////////////////
+// 16-Lane RNG
+
+typedef struct Rngx16 Rngx16;
+struct Rngx16
+{
+    __m512i state1, state2;
+};
+
+internal inline Rngx16
+rng_x16(u64 st)
+{
+    Rngx16 result = {0};
+    result.state1 = _mm512_set_epi64(
+                         st + 15, st + 14, st + 13, st + 12,
+                         st + 11, st + 10, st +  9, st +  8);
+    result.state2 = _mm512_set_epi64(
+                         st +  7, st +  6, st +  5, st +  4,
+                         st +  3, st +  2, st +  1, st +  0);
+    return result;
+}
+
+internal inline __m512i
+rand_x16(Rngx16 *rng)
+{
+    __m512i one        = _mm512_set1_epi64(1);
+    __m512i hash       = _mm512_set1_epi64(6364136223846793005ULL);
+
+    __m512i oldstate1  = rng->state1;
+    {
+        __m512i state1 = _mm512_mullo_epi64(oldstate1, hash);
+        rng->state1    = _mm512_add_epi64(state1, one);
+    }
+
+    __m512i oldstate2  = rng->state2;
+    {
+        __m512i state2 = _mm512_mullo_epi64(oldstate2, hash);
+        rng->state2    = _mm512_add_epi64(state2, one);
+    }
+
+    __m512i xorshifted1,   rot1;
+    __m256i xorshifted1_8, rot1_8;
+    {
+        __m512i shr   = _mm512_srli_epi64(oldstate1, 18);
+        __m512i xor   = _mm512_xor_epi64(shr, oldstate1);
+        xorshifted1   = _mm512_srli_epi64(xor, 27);
+        rot1          = _mm512_srli_epi64(oldstate1, 59);
+
+        xorshifted1_8 = _mm512_cvtepi64_epi32(xorshifted1);
+        rot1_8        = _mm512_cvtepi64_epi32(rot1);
+    }
+
+    __m512i xorshifted2,   rot2;
+    __m256i xorshifted2_8, rot2_8;
+    {
+        __m512i shr   = _mm512_srli_epi64(oldstate2, 18);
+        __m512i xor   = _mm512_xor_epi64(shr, oldstate2);
+        xorshifted2   = _mm512_srli_epi64(xor, 27);
+        rot2          = _mm512_srli_epi64(oldstate2, 59);
+
+        xorshifted2_8 = _mm512_cvtepi64_epi32(xorshifted2);
+        rot2_8        = _mm512_cvtepi64_epi32(rot2);
+    }
+
+    __m512i xorshifted_tmp = _mm512_castsi256_si512(xorshifted1_8);
+    __m512i rot_tmp        = _mm512_castsi256_si512(rot1_8);
+
+    __m512i xorshifted     = _mm512_inserti64x4(xorshifted_tmp, xorshifted2_8, 1);
+    __m512i rot            = _mm512_inserti64x4(rot_tmp,        rot2_8,        1);
+
+    __m512i lhs   = _mm512_srlv_epi32(xorshifted, rot);
+    __m512i zero  = _mm512_setzero_si512();
+    __m512i shift = _mm512_and_epi32(_mm512_sub_epi32(zero, rot), _mm512_set1_epi32(31));
+    __m512i rhs   = _mm512_sllv_epi32(xorshifted, shift);
+
+    return _mm512_or_epi32(lhs, rhs);
+}
+
+internal inline __m512i
+range_u32_0max(__m512i n, u32 max)
+{
+    // NOTE(nic): This operation is biased unless max is power of two!
+    ALWAYS_ASSERT(!((max != 1) && (max & (max - 1))));
+
+    __m512i m         = _mm512_set1_epi32(max);
+    __m512i prod_even = _mm512_mul_epu32(n, m);
+    __m512i n_odd     = _mm512_srli_epi64(n, 32);
+    __m512i max_odd   = _mm512_srli_epi64(m, 32);
+    __m512i prod_odd  = _mm512_mul_epu32(n_odd, max_odd);
+
+    __m512i hi_even        = _mm512_srli_epi64(prod_even, 32);
+    __m512i hi_odd         = _mm512_srli_epi64(prod_odd, 32);
+    __m512i hi_odd_shifted = _mm512_slli_epi64(hi_odd, 32);
+
+    return _mm512_or_epi32(hi_even, hi_odd_shifted);
+}
 
 /////////////////////////////////
 // Platform Information

@@ -1,3 +1,253 @@
+/////////////////////////////////
+// Flame
+//
+// NOTE(nic): See: https://flam3.com/flame_draves.pdf
+
+typedef enum FlameFlags {
+    FLAME_POST_SIN       = 1 << 0,
+    FLAME_POST_CIRCULAR  = 1 << 1,
+    FLAME_POST_SWIRL     = 1 << 2,
+    FLAME_POST_HORSESHOE = 1 << 3,
+    FLAME_POST_FISHEYE   = 1 << 4,
+    FLAME_POST_EXP       = 1 << 5,
+} FlameFlags;
+
+internal inline Function
+flame_function_identity(void)
+{
+    Function result = {0};
+    result.a = 1.0f;
+    result.e = 1.0f;
+    return result;
+}
+
+internal inline Function
+flame_function_translate(f32 x, f32 y)
+{
+    Function result = flame_function_identity();
+    result.c = x;
+    result.f = y;
+    return result;
+}
+
+// TODO(nic): Try these functions: https://github.com/tisnik/fractals/blob/master/IFS/IFS.go
+#define FUNCTION_COUNT 3
+global Function functions[FUNCTION_COUNT] = 
+{
+    // { 0.8f, -0.4f,  0.2f, 0.4f,  0.8f,  0.1f, 1.0f }, // rotate and scale
+    // { -0.5f,  0.6f,  0.7f, 0.6f,  0.5f, -0.3f, 1.0f },  // reflect and rotate
+    // {  0.3f,  0.0f, -0.6f, 0.0f,  0.3f,  0.6f, 0.5f },  // contract and translate
+
+    { 0.8f, -0.4f,  -0.2f, 0.4f,  -0.8f,  0.1f, 1.0f }, // rotate and scale
+    { -0.5f,  0.6f,  0.7f, 0.6f,  0.5f, -0.3f, 1.0f },  // reflect and rotate
+    {  0.3f,  0.0f, -0.3f, 0.0f,  0.3f,  0.6f, 0.25f },  // contract and translate
+};
+global f32 flame_colors[FUNCTION_COUNT][3] =
+{
+    // purp
+    // {0.5f, 0.0f, 0.5f},
+    // {0.58f, 0.0f, 0.83f},
+    // {0.55f, 0.0f, 0.0f},
+
+    // red
+    // {0.0f, 0.0f, 1.0f},
+    // {0.0f, 0.0f, 0.55f},
+    // {0.25f, 0.41f, 0.88f},
+
+    {0.83f, 0.83f, 0.83f},
+    {0.5f, 0.5f, 0.5f},
+    {0.25f, 0.25f, 0.25f},
+#if 0
+    // reds
+    {1.0f, 0.0f, 0.0f},
+    {0.86f, 0.08f, 0.24f},
+    {0.55f, 0.0f, 0.0f},
+    {1.0f, 0.41f, 0.38f},
+
+    // oranges
+    {1.0f, 0.55f, 0.0f},
+    {1.0f, 0.65f, 0.0f},
+    {0.8f, 0.33f, 0.0f},
+
+    // yellows
+    {1.0f, 1.0f, 0.0f},
+    {1.0f, 0.84f, 0.0f},
+    {0.93f, 0.91f, 0.67f},
+
+    // greens
+    {0.0f, 1.0f, 0.0f},
+    {0.0f, 0.5f, 0.0f},
+    {0.13f, 0.55f, 0.13f},
+    {0.6f, 0.8f, 0.2f},
+    {0.0f, 0.39f, 0.0f},
+
+    // cyans
+    {0.0f, 1.0f, 1.0f},
+    {0.0f, 0.81f, 0.82f},
+    {0.28f, 0.82f, 0.8f},
+
+    // blues
+    {0.0f, 0.0f, 1.0f},
+    {0.0f, 0.0f, 0.55f},
+    {0.25f, 0.41f, 0.88f},
+    {0.53f, 0.81f, 0.92f},
+    {0.1f, 0.1f, 0.44f},
+
+    // purples
+    {0.5f, 0.0f, 0.5f},
+    {0.58f, 0.0f, 0.83f},
+    {0.54f, 0.17f, 0.89f},
+    {0.85f, 0.44f, 0.84f},
+
+    // pinks
+    {1.0f, 0.75f, 0.8f},
+    {1.0f, 0.41f, 0.71f},
+    {1.0f, 0.08f, 0.58f},
+
+    // browns
+    {0.65f, 0.16f, 0.16f},
+    {0.55f, 0.27f, 0.07f},
+    {0.82f, 0.71f, 0.55f},
+
+    // grays
+    {1.0f, 1.0f, 1.0f},
+    {0.83f, 0.83f, 0.83f},
+    {0.5f, 0.5f, 0.5f},
+    {0.25f, 0.25f, 0.25f},
+    {0.0f, 0.0f, 0.0f},
+#endif
+};
+
+internal inline u64
+flame_rand_function_weighted(Rng *rng)
+{
+    f32 weight = 0.0f;
+    for (u64 i = 0; i < FUNCTION_COUNT; i++)
+    {
+        weight += functions[i].w;
+    }
+
+    f32 sample = brat_randf_range(rng, 0.0f, weight);
+    u64 result = 0;
+    for (; result < FUNCTION_COUNT-1; result++)
+    {
+        if (sample < functions[result].w)
+        {
+            break;
+        }
+        sample -= functions[result].w;
+    }
+
+    return result;
+}
+
+internal inline b32
+flame_index(Fractal *f, Rng *rng, f32 *x, f32 *y, f32 *color, u64 *index)
+{
+    b32 result = false;
+
+    u64 function_index = flame_rand_function_weighted(rng);
+    Function fn = functions[function_index];
+    f32 *c      = flame_colors   [function_index];
+
+    // NOTE(nic): Coordinate transformations.
+    f32 ax  = fn.a * *x + fn.b * *y + fn.c;
+    f32 ay  = fn.d * *x + fn.e * *y + fn.f;
+    *x      = ax;
+    *y      = ay;
+
+    if (f->flame & FLAME_POST_SIN)
+    {
+        *x = sinf(*x);
+        *y = sinf(*y);
+    }
+
+    if (f->flame & FLAME_POST_CIRCULAR)
+    {
+        f32 r2 = *x * *x + *y * *y;
+        *x = 1.0f / r2 * *x;
+        *y = 1.0f / r2 * *y;
+    }
+
+    if (f->flame & FLAME_POST_SWIRL)
+    {
+        f32 r2 = *x * *x + *y * *y;
+        *x = *x * sinf(r2) - *y * cosf(r2);
+        *y = *x * cosf(r2) + *y * sinf(r2);
+    }
+
+    if (f->flame & FLAME_POST_HORSESHOE)
+    {
+        f32 r2 = *x * *x + *y * *y;
+        f32 r  = sqrtf(r2);
+        *x = 1.0 / r * (*x - *y) * (*x + *y);
+        *y = 1.0 / r * 2.0f * *x * *y;
+    }
+
+    if (f->flame & FLAME_POST_FISHEYE)
+    {
+        f32 r2 = *x * *x + *y * *y;
+        f32 r  = sqrtf(r2);
+        *x = 2.0f / (r + 1.0f) * *y;
+        *y = 2.0f / (r + 1.0f) * *x;
+    }
+
+    if (f->flame & FLAME_POST_EXP)
+    {
+        *x = expf(*x - 1.0f) * cosf(3.1415f * *y);
+        *y = expf(*x - 1.0f) * sinf(3.1415f * *y);
+    }
+
+    fn      = f->flame_final;
+    f32 fax = fn.a * ax + fn.b * ay + fn.c;
+    f32 fay = fn.d * ax + fn.e * ay + fn.f;
+
+    f32 aspect = (f32)f->height/(f32)f->width;
+    i64 px     = (i64)((fax * aspect + 1.0f) / 2.0f * (f32)f->width);
+    i64 py     = (i64)((fay          + 1.0f) / 2.0f * (f32)f->height);
+
+    if (0 <= px && px < (i64)f->width && 0 <= py && py < (i64)f->height)
+    {
+        *index = (u64)py * f->width + (u64)px;
+        result = true;
+    }
+
+    // NOTE(nic): Color transformations.
+    color[0] = (color[0] + c[0]) * 0.5f;
+    color[1] = (color[1] + c[1]) * 0.5f;
+    color[2] = (color[2] + c[2]) * 0.5f;
+
+    return result;
+}
+
+internal inline void
+flame(Fractal *f)
+{
+    f->iterations /= lane_count();
+
+    Rng rng  = brat_rng(lane_index() * f->iterations);
+    f32 x    = brat_randf_range(&rng, -1.0f, 1.0f);
+    f32 y    = brat_randf_range(&rng, -1.0f, 1.0f);
+    f32 c[3] = {0};
+    
+    u64 i = 0;
+    while (f->iterations--)
+    {
+        u64 index;
+        if (flame_index(f, &rng, &x, &y, c, &index))
+        {
+            if (i >= 20)
+            {
+                f->histogram[index] += 1;
+                f->color_channels[index*3]   += c[0];
+                f->color_channels[index*3+1] += c[1];
+                f->color_channels[index*3+2] += c[2];
+            }
+        }
+        i++;
+    }
+}
+
 local_persist cx buddhabrot_long_orbits[] = {
 #if 0
     { -0.295069, 0.624378 }, // i = 475310
